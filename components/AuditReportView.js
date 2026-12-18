@@ -12,11 +12,15 @@ import {
   ExternalLink,
   Eye,
   FileSearch,
+  Globe,
+  Link2Off,
   Loader2,
   MessageSquare,
+  Mic,
   Printer,
   Save,
   Send,
+  Share2,
   ShieldAlert,
   ShieldCheck,
   Square,
@@ -170,6 +174,11 @@ export default function AuditReportView({
   const [saveMessage, setSaveMessage] = useState("");
   const [saveError, setSaveError] = useState("");
 
+  // Share state
+  const [shareLoading, setShareLoading] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
+  const [shareError, setShareError] = useState("");
+
   // Live Negotiation Coach state
   const [sellerReplyInput, setSellerReplyInput] = useState("");
   const [coachLang, setCoachLang] = useState(auditRecord?.language || "en");
@@ -186,6 +195,9 @@ export default function AuditReportView({
   );
   const visualFindings = Array.isArray(extraction?.visualFindings)
     ? extraction.visualFindings
+    : [];
+  const marketSources = Array.isArray(auditRecord.marketSources)
+    ? auditRecord.marketSources
     : [];
   const negotiationHistory = Array.isArray(auditRecord.negotiationHistory)
     ? auditRecord.negotiationHistory
@@ -240,6 +252,90 @@ export default function AuditReportView({
       return false;
     } finally {
       setSavingAction("");
+    }
+  }
+
+  async function ensureSharedLink() {
+    if (auditRecord.isShared && auditRecord.shareToken) {
+      return `${window.location.origin}/share/${auditRecord.shareToken}`;
+    }
+    const res = await fetch(`/api/audits/${auditRecord.id}/share`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enable: true }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.sharePath) {
+      throw new Error(data?.error || "Unable to create share link.");
+    }
+    if (onUpdated) {
+      onUpdated({
+        ...auditRecord,
+        isShared: data.isShared,
+        shareToken: data.shareToken,
+      });
+    }
+    return `${window.location.origin}${data.sharePath}`;
+  }
+
+  async function handleCopyShareLink() {
+    setShareError("");
+    setShareLoading(true);
+    try {
+      const url = await ensureSharedLink();
+      await navigator.clipboard.writeText(url);
+      setShareCopied(true);
+      setTimeout(() => setShareCopied(false), 2200);
+    } catch (err) {
+      setShareError(err.message || "Unable to copy share link.");
+    } finally {
+      setShareLoading(false);
+    }
+  }
+
+  async function handleShareWhatsApp() {
+    setShareError("");
+    setShareLoading(true);
+    try {
+      const url = await ensureSharedLink();
+      const landedMin = audit.landedCost?.trueLandedMinPkr ?? auditRecord.askingPricePkr;
+      const text = `DealCheck PK Audit: ${auditRecord.title}\nDeal Score: ${audit.dealScore}/100 (${audit.verdict})\nAsking: ${formatPkr(auditRecord.askingPricePkr)} | True Cost: ${formatPkr(landedMin)}+\nFull Report: ${url}`;
+      window.open(
+        `https://wa.me/?text=${encodeURIComponent(text)}`,
+        "_blank",
+        "noopener,noreferrer"
+      );
+    } catch (err) {
+      setShareError(err.message || "Unable to open WhatsApp share.");
+    } finally {
+      setShareLoading(false);
+    }
+  }
+
+  async function handleRevokeShare() {
+    setShareError("");
+    setShareLoading(true);
+    try {
+      const res = await fetch(`/api/audits/${auditRecord.id}/share`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enable: false }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || "Unable to revoke share link.");
+      }
+      if (onUpdated) {
+        onUpdated({
+          ...auditRecord,
+          isShared: false,
+          shareToken: data.shareToken,
+        });
+      }
+    } catch (err) {
+      setShareError(err.message || "Unable to revoke share link.");
+    } finally {
+      setShareLoading(false);
     }
   }
 
@@ -379,6 +475,18 @@ export default function AuditReportView({
                   {auditRecord.imageCount === 1 ? "Image" : "Images"}
                 </span>
               )}
+              {auditRecord.hasAudio && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-xs font-medium text-sky-700">
+                  <Mic className="h-3 w-3" />
+                  Voice Note
+                </span>
+              )}
+              {(auditRecord.marketGrounded || marketSources.length > 0) && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700">
+                  <Globe className="h-3 w-3" />
+                  Live Market Grounded
+                </span>
+              )}
             </div>
             <h2 className="text-lg font-semibold tracking-tight text-slate-900">
               {auditRecord.title}
@@ -412,8 +520,69 @@ export default function AuditReportView({
           </div>
         </div>
 
+        {/* Share Audit Bar */}
+        {auditRecord.id && (
+          <div className="no-print mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
+            <div className="flex items-center gap-2 text-xs font-medium text-slate-700">
+              <Share2 className="h-3.5 w-3.5 text-emerald-600" />
+              <span>Share Public Audit Card</span>
+              {auditRecord.isShared && (
+                <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                  Public Link Active
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCopyShareLink}
+                disabled={shareLoading}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50"
+              >
+                {shareCopied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    Link Copied!
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    Copy Share Link
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleShareWhatsApp}
+                disabled={shareLoading}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                Share on WhatsApp
+              </button>
+
+              {auditRecord.isShared && (
+                <button
+                  type="button"
+                  onClick={handleRevokeShare}
+                  disabled={shareLoading}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                >
+                  <Link2Off className="h-3.5 w-3.5" />
+                  Revoke
+                </button>
+              )}
+            </div>
+            {shareError && (
+              <p className="w-full text-xs text-rose-600">{shareError}</p>
+            )}
+          </div>
+        )}
+
         {/* Fair Price Range Bar */}
-        <div className="mt-6 rounded-xl border border-slate-200/80 bg-slate-50 p-4">
+        <div className="mt-5 rounded-xl border border-slate-200/80 bg-slate-50 p-4">
           <div className="flex flex-wrap items-baseline justify-between gap-3">
             <div>
               <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
@@ -475,7 +644,9 @@ export default function AuditReportView({
                 <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-200">
                   <div
                     className={`h-full rounded-full ${getBarColor(metric.value)}`}
-                    style={{ width: `${Math.max(4, Math.min(100, metric.value))}%` }}
+                    style={{
+                      width: `${Math.max(4, Math.min(100, metric.value))}%`,
+                    }}
                   />
                 </div>
               </div>
@@ -495,6 +666,54 @@ export default function AuditReportView({
           </div>
         )}
       </div>
+
+      {/* Live Market Grounding Sources Card */}
+      {(auditRecord.marketGrounded || marketSources.length > 0) && (
+        <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/30 p-5 shadow-sm">
+          <div className="flex items-center gap-2 border-b border-emerald-100 pb-2.5">
+            <Globe className="h-4 w-4 text-emerald-600" />
+            <h3 className="text-sm font-semibold text-slate-900">
+              Live Pakistani Market Grounding
+            </h3>
+          </div>
+          {auditRecord.marketGroundingNote && (
+            <p className="mt-2.5 text-xs leading-relaxed text-slate-700">
+              {auditRecord.marketGroundingNote}
+            </p>
+          )}
+          {marketSources.length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {marketSources.map((src) => (
+                <a
+                  key={src.url}
+                  href={src.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-white px-3 py-1 text-xs font-medium text-emerald-800 shadow-sm hover:bg-emerald-50"
+                >
+                  {src.title}
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Voice Note Transcript Card */}
+      {auditRecord.hasAudio && auditRecord.audioTranscript && (
+        <div className="rounded-2xl border border-sky-200/80 bg-sky-50/40 p-5 shadow-sm">
+          <div className="flex items-center gap-2 border-b border-sky-100 pb-2.5">
+            <Mic className="h-4 w-4 text-sky-600" />
+            <h3 className="text-sm font-semibold text-slate-900">
+              Voice Note Transcript Summary
+            </h3>
+          </div>
+          <p className="mt-2.5 text-sm leading-relaxed text-slate-700">
+            {auditRecord.audioTranscript}
+          </p>
+        </div>
+      )}
 
       {/* AI Vision Findings Card */}
       {visualFindings.length > 0 && (

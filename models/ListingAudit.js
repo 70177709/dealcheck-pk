@@ -93,6 +93,14 @@ const NegotiationTurnSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const MarketSourceSchema = new mongoose.Schema(
+  {
+    title: { type: String, required: true, trim: true },
+    url: { type: String, required: true, trim: true },
+  },
+  { _id: false }
+);
+
 const AuditOutputSchema = new mongoose.Schema(
   {
     dealScore: {
@@ -196,6 +204,15 @@ const ListingAuditSchema = new mongoose.Schema({
     min: 0,
     max: 3,
   },
+  hasAudio: {
+    type: Boolean,
+    default: false,
+  },
+  audioTranscript: {
+    type: String,
+    default: "",
+    maxlength: 2000,
+  },
   extraction: {
     type: mongoose.Schema.Types.Mixed,
     required: true,
@@ -203,6 +220,29 @@ const ListingAuditSchema = new mongoose.Schema({
   audit: {
     type: AuditOutputSchema,
     required: true,
+  },
+  marketGrounded: {
+    type: Boolean,
+    default: false,
+  },
+  marketGroundingNote: {
+    type: String,
+    default: "",
+    maxlength: 2000,
+  },
+  marketSources: {
+    type: [MarketSourceSchema],
+    default: [],
+  },
+  shareToken: {
+    type: String,
+    unique: true,
+    sparse: true,
+    trim: true,
+  },
+  isShared: {
+    type: Boolean,
+    default: false,
   },
   negotiationHistory: {
     type: [NegotiationTurnSchema],

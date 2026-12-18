@@ -5,8 +5,12 @@ import {
   CheckCircle2,
   ImagePlus,
   Loader2,
+  Mic,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
+  Square,
+  Trash2,
   X,
 } from "lucide-react";
 import AppShell, { useAppSession } from "@/components/AppShell";
@@ -18,6 +22,8 @@ const MAX_IMAGES = 3;
 const MAX_WIDTH = 1280;
 const JPEG_QUALITY = 0.75;
 const MAX_TOTAL_BASE64_BYTES = 2_000_000;
+const MAX_AUDIO_SECONDS = 30;
+const MAX_AUDIO_BASE64_CHARS = 2_000_000;
 
 const SAMPLE_PRESETS = [
   {
@@ -97,9 +103,36 @@ function compressImageToJpeg(file) {
   });
 }
 
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const base64 = result.split(",")[1] || "";
+      resolve(base64);
+    };
+    reader.onerror = () => reject(new Error("Failed to read recorded audio."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function pickSupportedAudioMimeType() {
+  if (typeof MediaRecorder === "undefined") return "";
+  const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"];
+  for (const type of candidates) {
+    if (MediaRecorder.isTypeSupported(type)) {
+      return type;
+    }
+  }
+  return "";
+}
+
 function AnalyzeWorkspace() {
   const { user, quotaUsed, quotaLimit, refreshSession } = useAppSession();
   const fileInputRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
+  const mediaStreamRef = useRef(null);
+  const audioChunksRef = useRef([]);
 
   const [category, setCategory] = useState("phone");
   const [title, setTitle] = useState("");
@@ -112,6 +145,11 @@ function AnalyzeWorkspace() {
   const [images, setImages] = useState([]);
   const [dragActive, setDragActive] = useState(false);
 
+  // Voice Note state
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [audioClip, setAudioClip] = useState(null);
+
   const [submitting, setSubmitting] = useState(false);
   const [loadingStage, setLoadingStage] = useState(1);
   const [error, setError] = useState("");
@@ -119,11 +157,43 @@ function AnalyzeWorkspace() {
 
   useEffect(() => {
     if (!submitting) return;
-    const timer = setTimeout(() => {
-      setLoadingStage(2);
-    }, 3200);
-    return () => clearTimeout(timer);
+    const t1 = setTimeout(() => setLoadingStage(2), 2500);
+    const t2 = setTimeout(() => setLoadingStage(3), 5500);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
   }, [submitting]);
+
+  useEffect(() => {
+    if (!recording) return;
+    const interval = setInterval(() => {
+      setRecordSeconds((prev) => {
+        if (prev + 1 >= MAX_AUDIO_SECONDS) {
+          if (
+            mediaRecorderRef.current &&
+            mediaRecorderRef.current.state === "recording"
+          ) {
+            mediaRecorderRef.current.stop();
+          }
+          return MAX_AUDIO_SECONDS;
+        }
+        return prev + 1;
+      });
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [recording]);
+
+  useEffect(() => {
+    return () => {
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+      if (audioClip?.previewUrl) {
+        URL.revokeObjectURL(audioClip.previewUrl);
+      }
+    };
+  }, [audioClip?.previewUrl]);
 
   function applyPreset(preset) {
     setError("");
@@ -182,27 +252,123 @@ function AnalyzeWorkspace() {
     setImages((prev) => prev.filter((img) => img.id !== id));
   }
 
+  async function startRecording() {
+    setError("");
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      setError("Voice recording is not supported in this browser.");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      audioChunksRef.current = [];
+
+      const mimeType = pickSupportedAudioMimeType();
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        setRecording(false);
+        stream.getTracks().forEach((t) => t.stop());
+        mediaStreamRef.current = null;
+
+        const resolvedMime =
+          (recorder.mimeType || mimeType || "audio/webm").split(";")[0];
+        const blob = new Blob(audioChunksRef.current, { type: resolvedMime });
+        if (blob.size === 0) return;
+
+        try {
+          const base64 = await blobToBase64(blob);
+          if (base64.length > MAX_AUDIO_BASE64_CHARS) {
+            setError("Voice note exceeds 1.5MB limit. Please record a shorter clip.");
+            return;
+          }
+          const previewUrl = URL.createObjectURL(blob);
+          setAudioClip({
+            mimeType: resolvedMime,
+            data: base64,
+            previewUrl,
+            sizeKb: Math.round((base64.length * 3) / 4 / 1024),
+          });
+        } catch (err) {
+          setError(err.message || "Unable to process voice note.");
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      setRecordSeconds(0);
+      if (audioClip?.previewUrl) {
+        URL.revokeObjectURL(audioClip.previewUrl);
+      }
+      setAudioClip(null);
+      recorder.start();
+      setRecording(true);
+    } catch {
+      setError(
+        "Microphone permission was denied. Allow mic access to record a voice note."
+      );
+    }
+  }
+
+  function stopRecording() {
+    if (
+      mediaRecorderRef.current &&
+      mediaRecorderRef.current.state === "recording"
+    ) {
+      mediaRecorderRef.current.stop();
+    }
+  }
+
+  function deleteAudioClip() {
+    if (audioClip?.previewUrl) {
+      URL.revokeObjectURL(audioClip.previewUrl);
+    }
+    setAudioClip(null);
+    setRecordSeconds(0);
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
     setError("");
 
     const hasImages = images.length > 0;
+    const hasAudio = Boolean(audioClip);
+    const hasMedia = hasImages || hasAudio;
+
     const trimmedTitle = title.trim();
     const trimmedRaw = rawText.trim();
     const askingNum = askingPricePkr.trim() ? Number(askingPricePkr) : null;
     const budgetNum = userBudgetPkr.trim() ? Number(userBudgetPkr) : null;
 
-    if (!hasImages) {
+    if (!hasMedia) {
       if (trimmedTitle.length < 3) {
-        setError("Listing title must be at least 3 characters (or attach a screenshot).");
+        setError(
+          "Listing title must be at least 3 characters (or attach a screenshot / voice note)."
+        );
         return;
       }
       if (askingNum === null || !Number.isFinite(askingNum) || askingNum <= 0) {
-        setError("Asking price must be a positive PKR amount (or attach a screenshot).");
+        setError(
+          "Asking price must be a positive PKR amount (or attach a screenshot / voice note)."
+        );
         return;
       }
       if (trimmedRaw.length < 15) {
-        setError("Listing description must be at least 15 characters (or attach a screenshot).");
+        setError(
+          "Listing description must be at least 15 characters (or attach a screenshot / voice note)."
+        );
         return;
       }
     } else {
@@ -210,7 +376,10 @@ function AnalyzeWorkspace() {
         setError("Title must be at least 3 characters or left blank.");
         return;
       }
-      if (askingNum !== null && (!Number.isFinite(askingNum) || askingNum <= 0)) {
+      if (
+        askingNum !== null &&
+        (!Number.isFinite(askingNum) || askingNum <= 0)
+      ) {
         setError("Asking price must be a positive PKR amount or left blank.");
         return;
       }
@@ -238,6 +407,9 @@ function AnalyzeWorkspace() {
             mimeType: img.mimeType,
             data: img.data,
           })),
+          audio: audioClip
+            ? { mimeType: audioClip.mimeType, data: audioClip.data }
+            : null,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -257,6 +429,7 @@ function AnalyzeWorkspace() {
   }
 
   const hasImages = images.length > 0;
+  const hasMedia = hasImages || Boolean(audioClip);
   const totalKb = images.reduce((sum, i) => sum + i.sizeKb, 0);
 
   return (
@@ -268,8 +441,8 @@ function AnalyzeWorkspace() {
             AI Listing Auditor
           </h1>
           <p className="mt-0.5 text-sm text-slate-500">
-            Paste an ad or upload up to 3 screenshots/photos (OLX, WhatsApp,
-            iPhone About screen, or car photos) for multimodal Gemini analysis.
+            Paste an ad, upload screenshots/photos, or record an Urdu/English
+            voice note for 3-stage grounded Gemini analysis.
           </p>
         </div>
         <span className="rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold tabular-nums text-slate-700 shadow-sm">
@@ -308,15 +481,15 @@ function AnalyzeWorkspace() {
             </div>
           )}
 
-          {/* Multimodal Upload Zone */}
-          <div>
+          {/* Multimodal Upload + Voice Note Zone */}
+          <div className="space-y-3">
             <div className="flex items-center justify-between">
               <label className="block text-xs font-medium text-slate-700">
                 Screenshots / Photos (Optional, max 3)
               </label>
               {hasImages && (
                 <span className="text-[11px] font-medium tabular-nums text-emerald-700">
-                  {images.length}/3 · {totalKb} KB compressed
+                  {images.length}/3 · {totalKb} KB
                 </span>
               )}
             </div>
@@ -333,7 +506,7 @@ function AnalyzeWorkspace() {
                 handleFilesSelected(e.dataTransfer?.files);
               }}
               onClick={() => fileInputRef.current?.click()}
-              className={`mt-1.5 flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed px-4 py-4 text-center transition ${
+              className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed px-4 py-4 text-center transition ${
                 dragActive
                   ? "border-emerald-500 bg-emerald-50/70"
                   : "border-slate-300 bg-slate-50/70 hover:border-slate-400 hover:bg-slate-50"
@@ -360,7 +533,7 @@ function AnalyzeWorkspace() {
             </div>
 
             {hasImages && (
-              <div className="mt-2.5 grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-3 gap-2">
                 {images.map((img) => (
                   <div
                     key={img.id}
@@ -390,6 +563,68 @@ function AnalyzeWorkspace() {
                 ))}
               </div>
             )}
+
+            {/* Voice Note Recorder */}
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-700">
+                  Voice Note (Urdu / English, max 30s)
+                </span>
+                {!recording && !audioClip && (
+                  <button
+                    type="button"
+                    onClick={startRecording}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 shadow-sm transition hover:border-emerald-300 hover:bg-emerald-50"
+                  >
+                    <Mic className="h-3.5 w-3.5 text-emerald-600" />
+                    Record Voice Note
+                  </button>
+                )}
+                {recording && (
+                  <button
+                    type="button"
+                    onClick={stopRecording}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-rose-700"
+                  >
+                    <Square className="h-3 w-3 fill-current" />
+                    Stop ({recordSeconds}s / {MAX_AUDIO_SECONDS}s)
+                  </button>
+                )}
+              </div>
+
+              {audioClip && (
+                <div className="mt-2.5 space-y-2">
+                  <audio
+                    controls
+                    src={audioClip.previewUrl}
+                    className="h-9 w-full"
+                  />
+                  <div className="flex items-center justify-between text-[11px] text-slate-500">
+                    <span className="tabular-nums">
+                      Recorded clip · {audioClip.sizeKb} KB
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={startRecording}
+                        className="inline-flex items-center gap-1 font-medium text-slate-700 hover:text-slate-900"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Re-record
+                      </button>
+                      <button
+                        type="button"
+                        onClick={deleteAudioClip}
+                        className="inline-flex items-center gap-1 font-medium text-rose-600 hover:text-rose-700"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -438,7 +673,7 @@ function AnalyzeWorkspace() {
               htmlFor="title"
               className="block text-xs font-medium text-slate-700"
             >
-              Listing Title {hasImages && "(Optional — AI extracts if blank)"}
+              Listing Title {hasMedia && "(Optional — AI extracts if blank)"}
             </label>
             <input
               id="title"
@@ -447,8 +682,8 @@ function AnalyzeWorkspace() {
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder={
-                hasImages
-                  ? "Optional: auto-extracted from screenshot"
+                hasMedia
+                  ? "Optional: auto-extracted from media"
                   : "e.g. iPhone 15 Pro 256GB Non-PTA"
               }
               className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder-slate-400 outline-none focus:border-slate-400"
@@ -461,7 +696,7 @@ function AnalyzeWorkspace() {
                 htmlFor="askingPricePkr"
                 className="block text-xs font-medium text-slate-700"
               >
-                Asking Price (PKR) {hasImages && "(Opt.)"}
+                Asking Price (PKR) {hasMedia && "(Opt.)"}
               </label>
               <input
                 id="askingPricePkr"
@@ -469,7 +704,7 @@ function AnalyzeWorkspace() {
                 min={1}
                 value={askingPricePkr}
                 onChange={(e) => setAskingPricePkr(e.target.value)}
-                placeholder={hasImages ? "Auto-read" : "245000"}
+                placeholder={hasMedia ? "Auto-read" : "245000"}
                 className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm tabular-nums text-slate-900 placeholder-slate-400 outline-none focus:border-slate-400"
               />
             </div>
@@ -500,7 +735,7 @@ function AnalyzeWorkspace() {
                 className="block text-xs font-medium text-slate-700"
               >
                 Listing Description / Seller Chat{" "}
-                {hasImages && "(Optional with image)"}
+                {hasMedia && "(Optional with media)"}
               </label>
               <span className="text-[11px] tabular-nums text-slate-400">
                 {rawText.length} / 6000
@@ -508,13 +743,13 @@ function AnalyzeWorkspace() {
             </div>
             <textarea
               id="rawText"
-              rows={6}
+              rows={5}
               maxLength={6000}
               value={rawText}
               onChange={(e) => setRawText(e.target.value)}
               placeholder={
-                hasImages
-                  ? "Optional extra context, or leave blank to audit directly from your screenshots..."
+                hasMedia
+                  ? "Optional extra context, or leave blank to audit directly from your screenshots / voice note..."
                   : "Paste the complete ad text, specs, condition claims, PTA/registration notes, and seller messages..."
               }
               className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 placeholder-slate-400 outline-none focus:border-slate-400"
@@ -523,13 +758,13 @@ function AnalyzeWorkspace() {
 
           <button
             type="submit"
-            disabled={submitting || quotaUsed >= quotaLimit}
+            disabled={submitting || recording || quotaUsed >= quotaLimit}
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:opacity-60"
           >
             {submitting ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
-                Running Multimodal AI Audit...
+                Running 3-Stage Grounded Audit...
               </>
             ) : (
               <>
@@ -547,19 +782,37 @@ function AnalyzeWorkspace() {
                 ) : (
                   <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
                 )}
-                Step 1/2: Extracting slang, visual clues &amp; PTA/doc traps...
+                Step 1/3: Extracting text, vision clues &amp; voice note...
               </div>
               <div
                 className={`flex items-center gap-2 text-xs font-medium ${
-                  loadingStage === 2 ? "text-emerald-900" : "text-slate-400"
+                  loadingStage === 2
+                    ? "text-emerald-900"
+                    : loadingStage > 2
+                      ? "text-emerald-800"
+                      : "text-slate-400"
                 }`}
               >
                 {loadingStage === 2 ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
+                ) : loadingStage > 2 ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
                 ) : (
                   <span className="h-3.5 w-3.5 rounded-full border border-slate-300" />
                 )}
-                Step 2/2: Calculating fair price, landed cost &amp; counter-offer...
+                Step 2/3: Checking live PK market prices via Google Search...
+              </div>
+              <div
+                className={`flex items-center gap-2 text-xs font-medium ${
+                  loadingStage === 3 ? "text-emerald-900" : "text-slate-400"
+                }`}
+              >
+                {loadingStage === 3 ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
+                ) : (
+                  <span className="h-3.5 w-3.5 rounded-full border border-slate-300" />
+                )}
+                Step 3/3: Computing landed cost, checklist &amp; counter-offer...
               </div>
             </div>
           )}
@@ -575,7 +828,7 @@ function AnalyzeWorkspace() {
               showWatchlistLink
             />
           ) : (
-            <div className="flex min-h-[500px] flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/80 p-8 text-center">
+            <div className="flex min-h-[520px] flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/80 p-8 text-center">
               <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-600">
                 <ShieldCheck className="h-6 w-6 text-emerald-600" />
               </div>
@@ -583,9 +836,9 @@ function AnalyzeWorkspace() {
                 Your Audit Report Appears Here
               </h2>
               <p className="mt-1.5 max-w-md text-sm text-slate-500">
-                Upload screenshots (OLX, WhatsApp chats, iPhone About screen) or
-                paste listing text to get a deal score, true landed PKR cost,
-                official PK verification links, and live negotiation coaching.
+                Upload screenshots, record an Urdu/English voice note, or paste
+                a listing to get a live market-grounded score, true landed PKR
+                cost, WhatsApp share link, and live negotiation coaching.
               </p>
             </div>
           )}

@@ -15,6 +15,22 @@ export const metadata = {
   title: "DealCheck PK — AI Used-Market Listing & Scam Auditor",
   description:
     "Audit OLX, PakWheels, Facebook Marketplace, and WhatsApp listings in Pakistan for hidden traps, fair PKR pricing, physical checks, and counter-offers.",
+  icons: {
+    icon: [
+      { url: "/icon.svg", type: "image/svg+xml" },
+      { url: "/favicon.ico" },
+    ],
+    apple: "/icon.svg",
+  },
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "default",
+    title: "DealCheck PK",
+  },
+};
+
+export const viewport = {
+  themeColor: "#0F172A",
 };
 
 export default function RootLayout({ children }) {

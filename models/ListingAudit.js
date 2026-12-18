@@ -21,6 +21,78 @@ const AuditFlagSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const ScoreBreakdownSchema = new mongoose.Schema(
+  {
+    priceFairness: { type: Number, min: 0, max: 100 },
+    documentSafety: { type: Number, min: 0, max: 100 },
+    sellerTrust: { type: Number, min: 0, max: 100 },
+    conditionTransparency: { type: Number, min: 0, max: 100 },
+  },
+  { _id: false }
+);
+
+const HiddenCostItemSchema = new mongoose.Schema(
+  {
+    label: { type: String, required: true, trim: true },
+    minPkr: { type: Number, required: true, min: 0 },
+    maxPkr: { type: Number, required: true, min: 0 },
+    reason: { type: String, required: true, trim: true },
+  },
+  { _id: false }
+);
+
+const LandedCostSchema = new mongoose.Schema(
+  {
+    askingPricePkr: { type: Number, min: 0 },
+    hiddenCosts: { type: [HiddenCostItemSchema], default: [] },
+    trueLandedMinPkr: { type: Number, min: 0 },
+    trueLandedMaxPkr: { type: Number, min: 0 },
+    landedSummary: { type: String, trim: true },
+  },
+  { _id: false }
+);
+
+const NegotiationTurnSchema = new mongoose.Schema(
+  {
+    sellerMessage: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 2000,
+    },
+    tacticDetected: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    riskAlert: {
+      type: String,
+      enum: ["safe", "caution", "scam_alert"],
+      required: true,
+    },
+    factCheck: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    suggestedReply: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    walkAwayAdvice: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    createdAt: {
+      type: Date,
+      default: Date.now,
+    },
+  },
+  { _id: false }
+);
+
 const AuditOutputSchema = new mongoose.Schema(
   {
     dealScore: {
@@ -54,6 +126,14 @@ const AuditOutputSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
+    },
+    scoreBreakdown: {
+      type: ScoreBreakdownSchema,
+      default: undefined,
+    },
+    landedCost: {
+      type: LandedCostSchema,
+      default: undefined,
     },
     flags: {
       type: [AuditFlagSchema],
@@ -107,9 +187,14 @@ const ListingAuditSchema = new mongoose.Schema({
   },
   rawText: {
     type: String,
-    required: true,
-    minlength: 15,
+    default: "",
     maxlength: 6000,
+  },
+  imageCount: {
+    type: Number,
+    default: 0,
+    min: 0,
+    max: 3,
   },
   extraction: {
     type: mongoose.Schema.Types.Mixed,
@@ -118,6 +203,10 @@ const ListingAuditSchema = new mongoose.Schema({
   audit: {
     type: AuditOutputSchema,
     required: true,
+  },
+  negotiationHistory: {
+    type: [NegotiationTurnSchema],
+    default: [],
   },
   status: {
     type: String,

@@ -66,23 +66,33 @@ export async function POST(request) {
       )
       .lean();
 
-    const { extraction, audit, modelVersion, promptVersion } =
-      await runChainedAudit({
-        input: parsed.data,
-        historicalContext,
-        promptVersion: "v2",
-      });
+    const {
+      resolvedTitle,
+      resolvedAskingPricePkr,
+      resolvedRawText,
+      imageCount,
+      extraction,
+      audit,
+      modelVersion,
+      promptVersion,
+    } = await runChainedAudit({
+      input: parsed.data,
+      historicalContext,
+      promptVersion: "v2",
+    });
 
     const created = await ListingAudit.create({
       userId: user.id,
       category: parsed.data.category,
-      title: parsed.data.title,
-      askingPricePkr: parsed.data.askingPricePkr,
+      title: resolvedTitle,
+      askingPricePkr: resolvedAskingPricePkr,
       userBudgetPkr: parsed.data.userBudgetPkr,
       language: parsed.data.language,
-      rawText: parsed.data.rawText,
+      rawText: resolvedRawText,
+      imageCount,
       extraction,
       audit,
+      negotiationHistory: [],
       status: "watching",
       notes: "",
       checklistProgress: [false, false, false, false, false],

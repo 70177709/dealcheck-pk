@@ -4,7 +4,7 @@ const AuditFlagSchema = new mongoose.Schema(
   {
     severity: {
       type: String,
-      enum: ["low", "medium", "high"],
+      enum: ["high", "medium", "low"],
       required: true,
     },
     title: {
@@ -12,7 +12,7 @@ const AuditFlagSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
-    detail: {
+    explanation: {
       type: String,
       required: true,
       trim: true,
@@ -31,11 +31,12 @@ const AuditOutputSchema = new mongoose.Schema(
     },
     riskLevel: {
       type: String,
-      enum: ["low", "medium", "high", "critical"],
+      enum: ["low", "medium", "high"],
       required: true,
     },
     verdict: {
       type: String,
+      enum: ["Great Deal", "Fair Price", "Overpriced", "High Risk"],
       required: true,
       trim: true,
     },
@@ -48,6 +49,11 @@ const AuditOutputSchema = new mongoose.Schema(
       type: Number,
       required: true,
       min: 0,
+    },
+    budgetFitNote: {
+      type: String,
+      required: true,
+      trim: true,
     },
     flags: {
       type: [AuditFlagSchema],
@@ -75,9 +81,8 @@ const ListingAuditSchema = new mongoose.Schema({
   },
   category: {
     type: String,
+    enum: ["phone", "car", "laptop", "bike", "other"],
     required: true,
-    trim: true,
-    maxlength: 60,
   },
   title: {
     type: String,
